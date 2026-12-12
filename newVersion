@@ -34,14 +34,16 @@ echo "#define VERSION_MINOR $vMin"		>> version.h
 
 rm -f debian-template/wiringPi/DEBIAN/control
 cat > debian-template/wiringPi/DEBIAN/control <<EOF
-Package: wiringpi
+Package: wiringop
 Version: `cat VERSION`
 Section: libraries
 Priority: optional
-Architecture: arm64
+Architecture: `dpkg --print-architecture`
 Depends: libc6 (>= 2.31), libcrypt1
-Maintainer: Gordon Henderson <projects@drogon.net>
-Description: The wiringPi libraries, headers and gpio command
-  Libraries to allow GPIO access on a Raspberry Pi from C and C++
+Conflicts: wiringpi, libwiringpi2, libwiringpi-dev
+Replaces: wiringpi, libwiringpi2, libwiringpi-dev
+Maintainer: Boby Lee <leeboby@aliyun.com>
+Description: The wiringOP libraries for the Orange Pi, headers and gpio command
+  Libraries to allow GPIO access on an Orange Pi from C and C++
   and BASIC programs as well as from the command-line
 EOF
