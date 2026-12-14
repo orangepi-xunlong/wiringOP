@@ -46,10 +46,13 @@
 // Hardware Pins
 //	Note pins 0-7 are the 8-bit data port
 
-#define	CS1		10
-#define	CS2		11
-#define	STROBE		12
-#define	RS		13
+#define CS1 controlPins[0]
+#define CS2 controlPins[1]
+#define STROBE controlPins[2]
+#define RS controlPins[3]
+
+static int dataPins[8] = {0,1,2,3,4,5,6,7};
+static int controlPins[4] = {10,11,12,13};
 
 // Software copy of the framebuffer
 //	it's 8-bit deep although the display itself is only 1-bit deep.
@@ -84,7 +87,8 @@ static void strobe (void)
 static void sendData (const int data, const int chip)
 {
   digitalWrite     (chip, 0) ;
-  digitalWriteByte (data) ;
+  for (int bit = 0; bit < 8; ++bit)
+    digitalWrite(dataPins[bit], (data >> bit) & 1);
   strobe           () ;
   digitalWrite     (chip, 1) ;
 }
@@ -647,7 +651,7 @@ int lcd128x64setup (void)
   int i ;
 
   for (i = 0 ; i < 8 ; ++i)
-    pinMode (i, OUTPUT) ;
+    pinMode (dataPins[i], OUTPUT) ;
 
   digitalWrite (CS1,    1) ;
   digitalWrite (CS2,    1) ;
@@ -670,4 +674,22 @@ int lcd128x64setup (void)
   lcd128x64update         () ;
 
   return 0 ;
+}
+
+int lcd128x64setupPins(int d0, int d1, int d2, int d3, int d4, int d5, int d6, int d7,
+                     int cs1, int cs2, int strobePin, int rs)
+{
+  int pins[12] = {d0,d1,d2,d3,d4,d5,d6,d7,cs1,cs2,strobePin,rs};
+  for (int i = 0; i < 12; ++i) {
+    if (pins[i] < 0)
+      return -1;
+    for (int j = 0; j < i; ++j)
+      if (pins[i] == pins[j])
+        return -1;
+  }
+  for (int i = 0; i < 8; ++i)
+    dataPins[i] = pins[i];
+  for (int i = 0; i < 4; ++i)
+    controlPins[i] = pins[i + 8];
+  return lcd128x64setup();
 }

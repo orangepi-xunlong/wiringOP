@@ -22,162 +22,192 @@
  ***********************************************************************
  */
 
-#include <stdio.h>
-#include <malloc.h>
+#include <errno.h>
+#include <limits.h>
 #include <pthread.h>
-
+#include <stdatomic.h>
+#include <time.h>
 #include "wiringPi.h"
 #include "softPwm.h"
 
-// MAX_PINS:
-//	This is more than the number of Pi pins because we can actually softPwm.
-//	Once upon a time I let pins on gpio expanders be softPwm'd, but it's really
-//	really not a good thing.
+enum { WAVE_PINS = 1024, WAVE_PWM = 1, WAVE_TONE = 2, WAVE_SERVO = 3 };
+struct wave {
+  pthread_t thread;
+  pthread_mutex_t wait_lock;
+  pthread_cond_t changed;
+  atomic_int value;
+  atomic_int stop;
+  int pin, kind, period, active;
+};
+static struct wave waves[WAVE_PINS];
+static pthread_mutex_t waves_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t waves_once = PTHREAD_ONCE_INIT;
 
-#define	MAX_PINS	64
-
-// The PWM Frequency is derived from the "pulse time" below. Essentially,
-//	the frequency is a function of the range and this pulse time.
-//	The total period will be range * pulse time in µS, so a pulse time
-//	of 100 and a range of 100 gives a period of 100 * 100 = 10,000 µS
-//	which is a frequency of 100Hz.
-//
-//	It's possible to get a higher frequency by lowering the pulse time,
-//	however CPU uage will skyrocket as wiringPi uses a hard-loop to time
-//	periods under 100µS - this is because the Linux timer calls are just
-//	not accurate at all, and have an overhead.
-//
-//	Another way to increase the frequency is to reduce the range - however
-//	that reduces the overall output accuracy...
-
-#define	PULSE_TIME	100
-
-static volatile int marks         [MAX_PINS] ;
-static volatile int range         [MAX_PINS] ;
-static volatile pthread_t threads [MAX_PINS] ;
-static volatile int newPin = -1 ;
-
-
-/*
- * softPwmThread:
- *	Thread to do the actual PWM output
- *********************************************************************************
- */
-
-static void *softPwmThread (void *arg)
+static void wave_init(void)
 {
-  int pin, mark, space ;
-  struct sched_param param ;
-
-  param.sched_priority = sched_get_priority_max (SCHED_RR) ;
-  pthread_setschedparam (pthread_self (), SCHED_RR, &param) ;
-
-  pin = *((int *)arg) ;
-  free (arg) ;
-
-  pin    = newPin ;
-  newPin = -1 ;
-
-  piHiPri (90) ;
-
-  for (;;)
-  {
-    mark  = marks [pin] ;
-    space = range [pin] - mark ;
-
-    if (mark != 0)
-      digitalWrite (pin, HIGH) ;
-    delayMicroseconds (mark * 100) ;
-
-    if (space != 0)
-      digitalWrite (pin, LOW) ;
-    delayMicroseconds (space * 100) ;
+  pthread_condattr_t attr;
+  pthread_condattr_init(&attr);
+  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+  for (int pin = 0; pin < WAVE_PINS; ++pin) {
+    waves[pin].pin = pin;
+    pthread_mutex_init(&waves[pin].wait_lock, NULL);
+    pthread_cond_init(&waves[pin].changed, &attr);
   }
-
-  return NULL ;
+  pthread_condattr_destroy(&attr);
 }
 
-
-/*
- * softPwmWrite:
- *	Write a PWM value to the given pin
- *********************************************************************************
- */
-
-void softPwmWrite (int pin, int value)
+static int wave_wait(struct wave *wave, int usec)
 {
-  if (pin < MAX_PINS)
-  {
-    /**/ if (value < 0)
-      value = 0 ;
-    else if (value > range [pin])
-      value = range [pin] ;
-
-    marks [pin] = value ;
+  struct timespec deadline;
+  if (atomic_load(&wave->stop))
+    return 0;
+  if (usec <= 100) {
+    if (usec > 0)
+      delayMicroseconds((unsigned int)usec);
+    return !atomic_load(&wave->stop);
   }
+  clock_gettime(CLOCK_MONOTONIC, &deadline);
+  deadline.tv_sec += usec / 1000000;
+  deadline.tv_nsec += (long)(usec % 1000000) * 1000;
+  if (deadline.tv_nsec >= 1000000000) {
+    ++deadline.tv_sec;
+    deadline.tv_nsec -= 1000000000;
+  }
+  pthread_mutex_lock(&wave->wait_lock);
+  while (!atomic_load(&wave->stop)) {
+    int result = pthread_cond_timedwait(&wave->changed, &wave->wait_lock, &deadline);
+    if (result != 0)
+      break;
+  }
+  pthread_mutex_unlock(&wave->wait_lock);
+  return !atomic_load(&wave->stop);
 }
 
-
-/*
- * softPwmCreate:
- *	Create a new softPWM thread.
- *********************************************************************************
- */
-
-int softPwmCreate (int pin, int initialValue, int pwmRange)
+static void *wave_thread(void *arg)
 {
-  int res ;
-  pthread_t myThread ;
-  int *passPin ;
-
-  if (pin >= MAX_PINS)
-    return -1 ;
-
-  if (range [pin] != 0)	// Already running on this pin
-    return -1 ;
-
-  if (pwmRange <= 0)
-    return -1 ;
-
-  passPin = malloc (sizeof (*passPin)) ;
-  if (passPin == NULL)
-    return -1 ;
-
-  digitalWrite (pin, LOW) ;
-  pinMode      (pin, OUTPUT) ;
-
-  marks [pin] = initialValue ;
-  range [pin] = pwmRange ;
-
-  *passPin = pin ;
-  newPin   = pin ;
-  res      = pthread_create (&myThread, NULL, softPwmThread, (void *)passPin) ;
-
-  while (newPin != -1)
-    delay (1) ;
-
-  threads [pin] = myThread ;
-
-  return res ;
-}
-
-
-/*
- * softPwmStop:
- *	Stop an existing softPWM thread
- *********************************************************************************
- */
-
-void softPwmStop (int pin)
-{
-  if (pin < MAX_PINS)
-  {
-    if (range [pin] != 0)
-    {
-      pthread_cancel (threads [pin]) ;
-      pthread_join   (threads [pin], NULL) ;
-      range [pin] = 0 ;
-      digitalWrite (pin, LOW) ;
+  struct wave *wave = arg;
+  while (!atomic_load(&wave->stop)) {
+    int value = atomic_load(&wave->value);
+    int mark, space;
+    if (wave->kind == WAVE_TONE) {
+      if (value == 0) {
+        digitalWrite(wave->pin, LOW);
+        if (!wave_wait(wave, 1000))
+          break;
+        continue;
+      }
+      mark = space = 500000 / value;
+    } else if (wave->kind == WAVE_SERVO) {
+      mark = value;
+      space = wave->period - value;
+    } else {
+      mark = value * 100;
+      space = (wave->period - value) * 100;
+    }
+    if (mark > 0) {
+      digitalWrite(wave->pin, HIGH);
+      if (!wave_wait(wave, mark))
+        break;
+    }
+    if (space > 0) {
+      digitalWrite(wave->pin, LOW);
+      if (!wave_wait(wave, space))
+        break;
     }
   }
+  return NULL;
+}
+
+/* Internal shared API; not part of the public header surface. */
+int _wiringPiWaveCreate(int pin, int kind, int value, int period)
+{
+  struct wave *wave;
+  int result;
+  if (pin < 0 || pin >= WAVE_PINS || kind < WAVE_PWM || kind > WAVE_SERVO
+      || period <= 0 || period > INT_MAX / 100 || value < 0 || value > period) {
+    errno = EINVAL;
+    return -1;
+  }
+  pthread_once(&waves_once, wave_init);
+  pthread_mutex_lock(&waves_lock);
+  wave = &waves[pin];
+  if (wave->active) {
+    pthread_mutex_unlock(&waves_lock);
+    errno = EBUSY;
+    return -1;
+  }
+  wave->kind = kind;
+  wave->period = period;
+  atomic_store(&wave->value, value);
+  atomic_store(&wave->stop, 0);
+  digitalWrite(pin, LOW);
+  pinMode(pin, OUTPUT);
+  result = pthread_create(&wave->thread, NULL, wave_thread, wave);
+  if (result == 0)
+    wave->active = 1;
+  pthread_mutex_unlock(&waves_lock);
+  if (result != 0) {
+    errno = result;
+    return -1;
+  }
+  return 0;
+}
+
+void _wiringPiWaveWrite(int pin, int kind, int value)
+{
+  if (pin < 0 || pin >= WAVE_PINS) {
+    errno = EINVAL;
+    return;
+  }
+  pthread_mutex_lock(&waves_lock);
+  if (waves[pin].active && waves[pin].kind == kind) {
+    if (value < 0)
+      value = 0;
+    if (value > waves[pin].period)
+      value = waves[pin].period;
+    atomic_store(&waves[pin].value, value);
+  } else {
+    errno = EINVAL;
+  }
+  pthread_mutex_unlock(&waves_lock);
+}
+
+void _wiringPiWaveStop(int pin, int kind)
+{
+  struct wave *wave;
+  if (pin < 0 || pin >= WAVE_PINS) {
+    errno = EINVAL;
+    return;
+  }
+  pthread_mutex_lock(&waves_lock);
+  wave = &waves[pin];
+  if (wave->active && wave->kind == kind) {
+    pthread_mutex_lock(&wave->wait_lock);
+    atomic_store(&wave->stop, 1);
+    pthread_cond_signal(&wave->changed);
+    pthread_mutex_unlock(&wave->wait_lock);
+    pthread_join(wave->thread, NULL);
+    wave->active = 0;
+    digitalWrite(pin, LOW);
+  }
+  pthread_mutex_unlock(&waves_lock);
+}
+
+int softPwmCreate(int pin, int initialValue, int pwmRange)
+{
+  if (initialValue < 0)
+    initialValue = 0;
+  if (initialValue > pwmRange)
+    initialValue = pwmRange;
+  return _wiringPiWaveCreate(pin, WAVE_PWM, initialValue, pwmRange);
+}
+
+void softPwmWrite(int pin, int value)
+{
+  _wiringPiWaveWrite(pin, WAVE_PWM, value);
+}
+
+void softPwmStop(int pin)
+{
+  _wiringPiWaveStop(pin, WAVE_PWM);
 }

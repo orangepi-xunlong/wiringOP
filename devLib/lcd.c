@@ -493,3 +493,12 @@ int lcdInit (const int rows, const int cols, const int bits,
 
   return lcdFd ;
 }
+
+int lcdClose(int fd)
+{
+  if (fd < 0 || fd >= MAX_LCDS || lcds[fd] == NULL)
+    return -1;
+  free(lcds[fd]);
+  lcds[fd] = NULL;
+  return 0;
+}

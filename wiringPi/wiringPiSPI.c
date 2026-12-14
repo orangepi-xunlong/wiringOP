@@ -26,120 +26,153 @@
 #include <stdint.h>
 #include <fcntl.h>
 #include <errno.h>
-#include <string.h>
 #include <stdio.h>
+#include <unistd.h>
+#include <pthread.h>
 #include <sys/ioctl.h>
-#include <asm/ioctl.h>
 #include <linux/spi/spidev.h>
-
-#include "wiringPi.h"
 
 #include "wiringPiSPI.h"
 
+/* RK3588 exposes buses 0..4. Reserve additional slots for other boards. */
+enum { SPI_CHANNEL_COUNT = 16 };
 
-// The SPI bus parameters
-//	Variables as they need to be passed as pointers later on
+struct spiState {
+  int fd;
+  uint32_t speed;
+  pthread_mutex_t lock;
+};
 
-static const uint8_t     spiBPW   = 8 ;
-static const uint16_t    spiDelay = 0 ;
+static struct spiState spiStates[SPI_CHANNEL_COUNT];
+static pthread_once_t spiOnce = PTHREAD_ONCE_INIT;
+static int spiInitError;
 
-static uint32_t    spiSpeeds [2] ;
-static int         spiFds [2] ;
-
-
-/*
- * wiringPiSPIGetFd:
- *	Return the file-descriptor for the given channel
- *********************************************************************************
- */
-
-int wiringPiSPIGetFd (int channel)
+static void initializeSpi(void)
 {
-  return spiFds [channel] ;
+  int channel;
+  for (channel = 0; channel < SPI_CHANNEL_COUNT; ++channel) {
+    spiStates[channel].fd = -1;
+    spiInitError = pthread_mutex_init(&spiStates[channel].lock, NULL);
+    if (spiInitError != 0)
+      return;
+  }
 }
 
-
-/*
- * wiringPiSPIDataRW:
- *	Write and Read a block of data over the SPI bus.
- *	Note the data ia being read into the transmit buffer, so will
- *	overwrite it!
- *	This is also a full-duplex operation.
- *********************************************************************************
- */
-
-int wiringPiSPIDataRW (int channel, unsigned char *data, int len)
+static struct spiState *getState(int channel)
 {
-  struct spi_ioc_transfer spi ;
-
-  //channel &= 1 ;
-
-// Mentioned in spidev.h but not used in the original kernel documentation
-//	test program )-:
-
-  memset (&spi, 0, sizeof (spi)) ;
-
-  spi.tx_buf        = (unsigned long)data ;
-  spi.rx_buf        = (unsigned long)data ;
-  spi.len           = len ;
-  spi.delay_usecs   = spiDelay ;
-  spi.speed_hz      = spiSpeeds [channel] ;
-  spi.bits_per_word = spiBPW ;
-
-  return ioctl (spiFds [channel], SPI_IOC_MESSAGE(1), &spi) ;
+  if (channel < 0 || channel >= SPI_CHANNEL_COUNT) {
+    errno = EINVAL;
+    return NULL;
+  }
+  (void)pthread_once(&spiOnce, initializeSpi);
+  if (spiInitError != 0) {
+    errno = spiInitError;
+    return NULL;
+  }
+  return &spiStates[channel];
 }
 
-
-/*
- * wiringPiSPISetupMode:
- *	Open the SPI device, and set it up, with the mode, etc.
- *********************************************************************************
- */
-
-void getDevice(char* spidev, int channel, int port) {
-    sprintf(spidev, "/dev/spidev%i.%i", channel, port);
+int wiringPiSPIGetFd(int channel)
+{
+  struct spiState *state = getState(channel);
+  int fd;
+  if (state == NULL)
+    return -1;
+  (void)pthread_mutex_lock(&state->lock);
+  fd = state->fd;
+  (void)pthread_mutex_unlock(&state->lock);
+  if (fd < 0)
+    errno = EBADF;
+  return fd;
 }
 
-int wiringPiSPISetupMode (int channel, int port, int speed, int mode)
+int wiringPiSPIDataRW(int channel, unsigned char *data, int len)
 {
-  int fd ;
-
-  //mode    &= 3;
-  //channel &= 7;
-
-  static char spidev[14];
-
-  getDevice(spidev, channel, port);
-  printf("Opening device %s\n", spidev); 
-
-  if ((fd = open (spidev, O_RDWR)) < 0)
-    return wiringPiFailure (WPI_ALMOST, "Unable to open SPI device: %s\n", strerror (errno)) ;
-
-  spiSpeeds [channel] = speed ;
-  spiFds    [channel] = fd ;
-
-// Set SPI parameters.
-
-  if (ioctl (fd, SPI_IOC_WR_MODE, &mode)            < 0)
-    return wiringPiFailure (WPI_ALMOST, "SPI Mode Change failure: %s\n", strerror (errno)) ;
-  
-  if (ioctl (fd, SPI_IOC_WR_BITS_PER_WORD, &spiBPW) < 0)
-    return wiringPiFailure (WPI_ALMOST, "SPI BPW Change failure: %s\n", strerror (errno)) ;
-
-  if (ioctl (fd, SPI_IOC_WR_MAX_SPEED_HZ, &speed)   < 0)
-    return wiringPiFailure (WPI_ALMOST, "SPI Speed Change failure: %s\n", strerror (errno)) ;
-
-  return fd ;
+  struct spiState *state = getState(channel);
+  struct spi_ioc_transfer transfer = {0};
+  int result, savedErrno;
+  if (state == NULL)
+    return -1;
+  if (len < 0 || (len != 0 && data == NULL)) {
+    errno = EINVAL;
+    return -1;
+  }
+  (void)pthread_mutex_lock(&state->lock);
+  if (state->fd < 0) {
+    (void)pthread_mutex_unlock(&state->lock);
+    errno = EBADF;
+    return -1;
+  }
+  transfer.tx_buf = (uint64_t)(uintptr_t)data;
+  transfer.rx_buf = (uint64_t)(uintptr_t)data;
+  transfer.len = (uint32_t)len;
+  transfer.speed_hz = state->speed;
+  transfer.bits_per_word = 8;
+  result = ioctl(state->fd, SPI_IOC_MESSAGE(1), &transfer);
+  savedErrno = errno;
+  (void)pthread_mutex_unlock(&state->lock);
+  errno = savedErrno;
+  return result;
 }
 
-
-/*
- * wiringPiSPISetup:
- *	Open the SPI device, and set it up, etc. in the default MODE 0
- *********************************************************************************
- */
-
-int wiringPiSPISetup (int channel, int speed)
+int wiringPiSPIClose(int channel)
 {
-  return wiringPiSPISetupMode (channel, 0, speed, 0) ;
+  struct spiState *state = getState(channel);
+  int result = 0, savedErrno;
+  if (state == NULL)
+    return -1;
+  (void)pthread_mutex_lock(&state->lock);
+  if (state->fd >= 0) {
+    result = close(state->fd);
+    state->fd = -1;
+  }
+  savedErrno = errno;
+  (void)pthread_mutex_unlock(&state->lock);
+  errno = savedErrno;
+  return result;
+}
+
+int wiringPiSPISetupMode(int channel, int port, int speed, int mode)
+{
+  struct spiState *state = getState(channel);
+  char device[64];
+  uint8_t bits = 8, spiMode;
+  uint32_t hz;
+  int fd, savedErrno, count;
+  if (state == NULL)
+    return -1;
+  if (port < 0 || speed <= 0 || mode < 0 || mode > UINT8_MAX) {
+    errno = EINVAL;
+    return -1;
+  }
+  count = snprintf(device, sizeof(device), "/dev/spidev%d.%d", channel, port);
+  if (count < 0 || (size_t)count >= sizeof(device)) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  hz = (uint32_t)speed;
+  spiMode = (uint8_t)mode;
+  fd = open(device, O_RDWR | O_CLOEXEC);
+  if (fd < 0)
+    return -1;
+  if (ioctl(fd, SPI_IOC_WR_MODE, &spiMode) < 0 ||
+      ioctl(fd, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0 ||
+      ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ, &hz) < 0) {
+    savedErrno = errno;
+    (void)close(fd);
+    errno = savedErrno;
+    return -1;
+  }
+  (void)pthread_mutex_lock(&state->lock);
+  if (state->fd >= 0)
+    (void)close(state->fd);
+  state->fd = fd;
+  state->speed = hz;
+  (void)pthread_mutex_unlock(&state->lock);
+  return fd;
+}
+
+int wiringPiSPISetup(int channel, int speed)
+{
+  return wiringPiSPISetupMode(channel, 0, speed, 0);
 }

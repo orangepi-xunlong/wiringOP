@@ -33,6 +33,9 @@
 #include <string.h>
 #include <malloc.h>
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 
 #include "wiringPi.h"
 
@@ -52,8 +55,9 @@ static int myAnalogRead (struct wiringPiNodeStruct *node, int pin)
   int  chan = pin - node->pinBase ;
   int  fd = node->fd ;
   char buffer [4096] ;
-  char *p ;
-  int  temp, sign ;
+  char *p, *end ;
+  ssize_t count ;
+  long temp ;
 
   if (chan != 0)
     return -9999 ;
@@ -61,13 +65,16 @@ static int myAnalogRead (struct wiringPiNodeStruct *node, int pin)
 // Rewind the file - we're keeping it open to keep things going
 //	smoothly
 
-  lseek (fd, 0, SEEK_SET) ;
+  if (lseek (fd, 0, SEEK_SET) < 0)
+    return -9998 ;
 
 // Read the file - we know it's only a couple of lines, so this ought to be
 //	more than enough
 
-  if (read (fd, buffer, 4096) <= 0)	// Read nothing, or it failed in some odd way
+  count = read (fd, buffer, sizeof (buffer) - 1) ;
+  if (count <= 0)	// Read nothing, or it failed in some odd way
     return -9998 ;
+  buffer [count] = '\0' ;
 
 // Look for YES, then t=
 
@@ -81,30 +88,17 @@ static int myAnalogRead (struct wiringPiNodeStruct *node, int pin)
 
   p += 2 ;
 
-// and extract the number
-//	(without caring about overflow)
+// Parse a bounded, terminated string without signed integer overflow.
 
-
-  if (*p == '-')	// Negative number?
-  {
-    sign = -1 ;
-    ++p ;
-  }
-  else
-    sign = 1 ;
-
-  temp = 0 ;
-  while (isdigit (*p))
-  {
-    temp = temp * 10 + (*p - '0') ;
-    ++p ;
-  }
+  errno = 0 ;
+  temp = strtol (p, &end, 10) ;
+  if (end == p || errno == ERANGE || temp < INT_MIN + 50L || temp > INT_MAX - 50L)
+    return -9996 ;
 
 // We know it returns temp * 1000, but we only really want temp * 10, so
 //	do a bit of rounding...
 
-  temp = (temp + 50) / 100 ;
-  return temp * sign ;
+  return temp < 0 ? -(int)((-temp + 50) / 100) : (int)((temp + 50) / 100) ;
 }
 
 

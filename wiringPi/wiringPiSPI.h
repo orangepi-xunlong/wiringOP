@@ -26,6 +26,7 @@
 extern "C" {
 #endif
 
+int wiringPiSPIClose (int channel) ;
 int wiringPiSPIGetFd     (int channel) ;
 int wiringPiSPIDataRW    (int channel, unsigned char *data, int len) ;
 int wiringPiSPISetupMode (int channel, int port, int speed, int mode) ;

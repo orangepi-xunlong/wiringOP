@@ -114,7 +114,7 @@ static int clientPstr (int fd, char *s)
   return (write (fd, s, len) == len) ? 0 : -1 ;
 }
 
-static int clientPrintf (const int fd, const char *message, ...)
+static int __attribute__((format(printf, 2, 3))) clientPrintf (const int fd, const char *message, ...)
 {
   va_list argp ;
   char buffer [1024] ;
@@ -327,4 +327,10 @@ void closeServer (int clientFd)
   if (serverFd != -1) close (serverFd) ;
   if (clientFd != -1) close (clientFd) ;
   serverFd = clientFd = -1 ;
+}
+
+/* Preserve the misspelled public ABI as an exact alias. */
+int getResponce(int clientFd)
+{
+  return getResponse(clientFd);
 }

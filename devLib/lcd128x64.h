@@ -37,3 +37,5 @@ extern void lcd128x64update            (void) ;
 extern void lcd128x64clear             (int colour) ;
 
 extern int  lcd128x64setup             (void) ;
+
+extern int lcd128x64setupPins(int d0, int d1, int d2, int d3, int d4, int d5, int d6, int d7, int cs1, int cs2, int strobePin, int rs);
