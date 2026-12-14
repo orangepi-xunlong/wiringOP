@@ -164,7 +164,7 @@ extern void  serialClose     (const int fd) ;
 extern void  serialFlush     (const int fd) ;
 extern void  serialPutchar   (const int fd, const unsigned char c) ;
 extern void  serialPuts      (const int fd, const char *s) ;
-extern void  serialPrintf    (const int fd, const char *message, ...) ;
+extern void  serialPrintf    (const int fd, const char *message, ...) __attribute__((format(printf, 2, 3))) ;
 extern int   serialDataAvail (const int fd) ;
 extern int   serialGetchar   (const int fd) ;
 
@@ -226,6 +226,9 @@ extern int     serialGetCapabilities    (const int fd, uint64_t *capabilities) ;
  * Optional cancellable context API. It adds one allocation at open time only;
  * read/write buffers are never copied. serialContextCancel* is thread-safe and
  * wakes a blocking serialContextRead/Write without closing the tty descriptor.
+ * Cancellation may also affect the next operation, matching Linux pySerial.
+ * A cancelled write sets errno=ECANCELED and returns the count acknowledged
+ * before cancellation; additional bytes may already be queued in the tty.
  */
 extern serialContext *serialContextOpen       (const char *device, const serialConfig *config) ;
 extern serialContext *serialContextFromFd     (const int fd, const int takeOwnership) ;
@@ -233,6 +236,10 @@ extern void           serialContextClose      (serialContext *context) ;
 extern int            serialContextGetFd      (const serialContext *context) ;
 extern ssize_t        serialContextRead       (serialContext *context, void *buffer, const size_t count,
                                                const int timeoutMs, const int interByteTimeoutMs) ;
+/* Return the first available block. Pending cancellation is consumed by this
+ * operation, not discarded at entry; suitable for delimiter-read loops. */
+extern ssize_t        serialContextReadSome   (serialContext *context, void *buffer, const size_t count,
+                                               const int timeoutMs) ;
 extern ssize_t        serialContextWrite      (serialContext *context, const void *buffer, const size_t count,
                                                const int timeoutMs) ;
 extern int            serialContextCancelRead (serialContext *context) ;

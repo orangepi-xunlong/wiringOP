@@ -1106,19 +1106,81 @@ ssize_t serialContextRead (serialContext *context, void *buffer, const size_t co
 {
   unsigned char *out=(unsigned char*)buffer;size_t total=0;int r,waitMs;int64_t deadline,interDeadline=0;ssize_t n;
   if(context==NULL||(buffer==NULL&&count!=0)||timeoutMs< -1||interByteTimeoutMs< -1){errno=EINVAL;return -1;}if(count==0)return 0;
-  serialPipeDrain(context->cancelRead[0]);deadline=timeoutMs<0?0:serialMonotonicMs()+timeoutMs;
+  deadline=timeoutMs<0?0:serialMonotonicMs()+timeoutMs;
   while(total<count){waitMs=timeoutMs<0?-1:serialRemainingMs(timeoutMs,deadline);if(total&&interByteTimeoutMs>=0){int q=serialRemainingMs(interByteTimeoutMs,interDeadline);if(waitMs<0||q<waitMs)waitMs=q;}
     {int64_t pd=waitMs<0?0:serialMonotonicMs()+waitMs;r=serialContextPoll(context,context->cancelRead[0],POLLIN,waitMs,pd);} if(r<0)return total?(ssize_t)total:-1;if(r==0)return(ssize_t)total;if(r==2){serialPipeDrain(context->cancelRead[0]);return(ssize_t)total;}
-    n=read(context->fd,out+total,count-total);if(n>0){total+=(size_t)n;if(interByteTimeoutMs>=0)interDeadline=serialMonotonicMs()+interByteTimeoutMs;continue;}if(n==0)return(ssize_t)total;if(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK)continue;return total?(ssize_t)total:-1;
+    n=read(context->fd,out+total,count-total);if(n>0){total+=(size_t)n;if(interByteTimeoutMs>=0)interDeadline=serialMonotonicMs()+interByteTimeoutMs;if(timeoutMs>=0&&serialRemainingMs(timeoutMs,deadline)==0)return(ssize_t)total;continue;}if(n==0)return(ssize_t)total;if(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK)continue;return total?(ssize_t)total:-1;
   }return(ssize_t)total;
+}
+
+ssize_t serialContextReadSome(serialContext *context, void *buffer, const size_t count, const int timeoutMs)
+{
+  int64_t deadline;
+  if (context == NULL || (buffer == NULL && count != 0) || timeoutMs < -1) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (count == 0)
+    return 0;
+  deadline = timeoutMs < 0 ? 0 : serialMonotonicMs() + timeoutMs;
+  for (;;) {
+    int ready = serialContextPoll(context, context->cancelRead[0], POLLIN, timeoutMs, deadline);
+    if (ready <= 0)
+      return ready;
+    if (ready == 2) {
+      serialPipeDrain(context->cancelRead[0]);
+      return 0;
+    }
+    ssize_t result = read(context->fd, buffer, count);
+    if (result >= 0)
+      return result;
+    if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
+      return -1;
+  }
 }
 
 ssize_t serialContextWrite (serialContext *context, const void *buffer, const size_t count,
                             const int timeoutMs)
 {
-  const unsigned char *data=(const unsigned char*)buffer;size_t total=0;int r;int64_t deadline;ssize_t n;
-  if(context==NULL||(buffer==NULL&&count!=0)||timeoutMs< -1){errno=EINVAL;return -1;}if(count==0)return 0;serialPipeDrain(context->cancelWrite[0]);deadline=timeoutMs<0?0:serialMonotonicMs()+timeoutMs;
-  while(total<count){n=write(context->fd,data+total,count-total);if(n>0){total+=(size_t)n;continue;}if(n<0&&errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK)return total?(ssize_t)total:-1;
-    r=serialContextPoll(context,context->cancelWrite[0],POLLOUT,timeoutMs,deadline);if(r<0)return total?(ssize_t)total:-1;if(r==0)return(ssize_t)total;if(r==2){serialPipeDrain(context->cancelWrite[0]);return(ssize_t)total;}
-  }return(ssize_t)total;
+  const unsigned char *data = (const unsigned char *)buffer;
+  size_t total = 0;
+  int64_t deadline;
+  if (context == NULL || (buffer == NULL && count != 0) || timeoutMs < -1) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (count == 0)
+    return 0;
+  deadline = timeoutMs < 0 ? 0 : serialMonotonicMs() + timeoutMs;
+  while (total < count) {
+    ssize_t written = write(context->fd, data + total, count - total);
+    if (written < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
+      return total ? (ssize_t)total : -1;
+    /* pySerial's nonblocking path performs one write and leaves a pending
+     * cancellation for the next blocking operation. Never spin on EAGAIN. */
+    if (timeoutMs == 0)
+      return written >= 0 ? written : (ssize_t)total;
+    if (timeoutMs > 0 && serialRemainingMs(timeoutMs, deadline) == 0) {
+      errno = ETIMEDOUT;
+      return (ssize_t)total;
+    }
+    /* Like the Linux pySerial backend, account this chunk only after the
+     * writable/cancel wait. Cancellation can leave bytes already queued to
+     * the driver which are not included in the returned acknowledged count. */
+    int ready = serialContextPoll(context, context->cancelWrite[0], POLLOUT, timeoutMs, deadline);
+    if (ready < 0)
+      return total ? (ssize_t)total : -1;
+    if (ready == 0) {
+      errno = ETIMEDOUT;
+      return (ssize_t)total;
+    }
+    if (ready == 2) {
+      serialPipeDrain(context->cancelWrite[0]);
+      errno = ECANCELED;
+      return (ssize_t)total;
+    }
+    if (written > 0)
+      total += (size_t)written;
+  }
+  return (ssize_t)total;
 }
