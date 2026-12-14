@@ -328,3 +328,9 @@ void closeServer (int clientFd)
   if (clientFd != -1) close (clientFd) ;
   serverFd = clientFd = -1 ;
 }
+
+/* Preserve the misspelled public ABI as an exact alias. */
+int getResponce(int clientFd)
+{
+  return getResponse(clientFd);
+}

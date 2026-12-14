@@ -55,6 +55,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <ctype.h>
 #include <poll.h>
@@ -689,7 +690,6 @@ static          int wiringPiSysSetuped = FALSE ;
 
 // Locals to hold pointers to the hardware
 
-static volatile unsigned int *gpio ;
 static volatile unsigned int *pwm __attribute__((unused)) ;
 static volatile unsigned int *clk ;
 static volatile unsigned int *pads ;
@@ -2775,30 +2775,18 @@ static uint8_t gpioToShift [] __attribute__((unused)) =
 // gpioToGPSET:
 //	(Word) offset to the GPIO Set registers for each GPIO pin
 
-static uint8_t gpioToGPSET [] =
-{
-   7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
-   8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-} ;
+
 
 // gpioToGPCLR:
 //	(Word) offset to the GPIO Clear registers for each GPIO pin
 
-static uint8_t gpioToGPCLR [] =
-{
-  10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,
-  11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,
-} ;
+
 
 
 // gpioToGPLEV:
 //	(Word) offset to the GPIO Input level registers for each GPIO pin
 
-static uint8_t gpioToGPLEV [] =
-{
-  13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,
-  14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,
-} ;
+
 
 
 #ifdef notYetReady
@@ -3148,7 +3136,8 @@ void piBoardId (int * model)
 
 int wpiPinToGpio (int wpiPin)
 {
-  return pinToGpio [wpiPin & 63] ;
+  if (pinToGpio == NULL || wpiPin < 0 || wpiPin >= 64) { errno = EINVAL; return -1; }
+  return pinToGpio[wpiPin];
 }
 
 
@@ -3161,7 +3150,8 @@ int wpiPinToGpio (int wpiPin)
 
 int physPinToGpio (int physPin)
 {
-  return physToGpio [physPin & 63] ;
+  if (physToGpio == NULL || physPin < 0 || physPin >= 64) { errno = EINVAL; return -1; }
+  return physToGpio[physPin];
 }
 
 
@@ -3173,6 +3163,7 @@ int physPinToGpio (int physPin)
 
 void setPadDrive (int group, int value)
 {
+  if (pads == NULL) { errno = ENOTSUP; return; }
   uint32_t wrVal ;
 
   if ((wiringPiMode == WPI_MODE_PINS) || (wiringPiMode == WPI_MODE_PHYS) || (wiringPiMode == WPI_MODE_GPIO))
@@ -3198,11 +3189,39 @@ void setPadDrive (int group, int value)
  *	for the gpio readall command (I think)
  *********************************************************************************
  */
+/* Global Rockchip GPIO numbers can exceed the legacy 0..63 wiringPi range.
+ * Preserve registered extension nodes when their numeric ranges overlap. */
+/* Legacy PiFace mode aliases 0..15 to the registered extension. */
+static int piFacePin(int pin)
+{
+  return wiringPiMode == WPI_MODE_PIFACE && pin >= 0 && pin < 16 ? pin + 200 : pin;
+}
+
+static int isOnBoardPin(int pin)
+{
+  if ((pin & PI_GPIO_MASK) == 0)
+    return 1;
+  if (wiringPiMode != WPI_MODE_GPIO || pin < 0 || pin >= 5 * 32)
+    return 0;
+  switch (OrangePiModel) {
+    case PI_MODEL_5: case PI_MODEL_5B: case PI_MODEL_5_PRO:
+    case PI_MODEL_5_MAX: case PI_MODEL_5_ULTRA: case PI_MODEL_5_PLUS:
+    case PI_MODEL_900: case PI_MODEL_CM5: case PI_MODEL_CM5_TABLET:
+    case PI_MODEL_AI_MAX:
+      return ORANGEPI_PIN_MASK != NULL
+          && ORANGEPI_PIN_MASK[pin / 32][pin % 32] != -1
+          && wiringPiFindNode(pin) == NULL;
+    default:
+      return 0;
+  }
+}
+
 int getAlt (int pin)
 {
 	int alt;
 
-	pin &= 63;
+	if (!isOnBoardPin(pin))
+		return -1;
 
 	if (wiringPiMode == WPI_MODE_PINS)
 		pin = pinToGpio [pin];
@@ -3211,6 +3230,8 @@ int getAlt (int pin)
 	else if (wiringPiMode != WPI_MODE_GPIO)
 		return 0;
 
+	if (pin < 0)
+		return -1;
 	alt = orangepi_get_gpio_mode(pin);
 
 	return alt;
@@ -4257,7 +4278,8 @@ void pwmSetMode(int pin,int mode)
 
 void pwmSetRange(int pin,unsigned int range)
 {
-	if ((pin & PI_GPIO_MASK) == 0) {
+  if (!isOnBoardPin(pin)) { errno = EINVAL; return; }
+	if (isOnBoardPin(pin)) {
 		if (wiringPiMode == WPI_MODE_PINS)
 			pin = pinToGpio[pin];
 		else if (wiringPiMode == WPI_MODE_PHYS)
@@ -4285,7 +4307,8 @@ void pwmSetRange(int pin,unsigned int range)
 
 void pwmSetClock(int pin,int divisor)
 {
-	if ((pin & PI_GPIO_MASK) == 0) {
+  if (!isOnBoardPin(pin)) { errno = EINVAL; return; }
+	if (isOnBoardPin(pin)) {
 		if (wiringPiMode == WPI_MODE_PINS)
 			pin = pinToGpio[pin];
 		else if (wiringPiMode == WPI_MODE_PHYS)
@@ -4312,6 +4335,8 @@ void pwmSetClock(int pin,int divisor)
 
 void gpioClockSet (int pin, int freq)
 {
+  if (freq <= 0) { errno = EINVAL; return; }
+  if (clk == NULL) { errno = ENOTSUP; return; }
   int divi, divr, divf ;
 
   pin &= 63 ;
@@ -4442,64 +4467,40 @@ void pinEnableED01Pi (int pin)
 
 void pinModeAlt (int pin, int mode)
 {
-  (void)pin ;
-  (void)mode ;
-
-  setupCheck ("pinModeAlt") ;
-
-/*
-#ifdef CONFIG_ORANGEPI
-#if !(defined CONFIG_ORANGEPI_RK3399 || defined CONFIG_ORANGEPI_4 || defined CONFIG_ORANGEPI_4_LTS || defined CONFIG_ORANGEPI_800 || defined CONFIG_ORANGEPI_R1PLUS || CONFIG_ORANGEPI_2G_IOT)
-        if(version == ORANGEPI) {
-                if (wiringPiDebug)
-                        printf("PinModeAlt: pin:%d,mode:%d\n", pin, mode);
-                if ((pin & PI_GPIO_MASK) == 0) {
-                        if (wiringPiMode == WPI_MODE_PINS)
-                                pin = pinToGpio[pin];
-                        else if (wiringPiMode == WPI_MODE_PHYS)
-                                pin = physToGpio[pin];
-                        else if (wiringPiMode != WPI_MODE_GPIO)
-                                  return;
-
-                        if (-1 == pin) {
-                                printf("[%s:L%d] the pin:%d is invaild,please check it over!\n",
-                                                        __func__,  __LINE__, pin);
-                                return;
-                        }
-
-			if ( mode <= 1 || mode >= 8){
-                                printf("[%s:L%d] the mode:%d is invaild,please check it over!\n",
-                                                        __func__,  __LINE__, mode);
-				return;
-			}
-
-			orangepi_set_gpio_alt(pin, mode);
-
-			return;
-                } else {
-                        return ;
-                }
-        }
-#endif
-#endif
-*/
-
-/*
-  if ((pin & PI_GPIO_MASK) == 0)
-  {
-    if (wiringPiMode == WPI_MODE_PINS)
-      pin = pinToGpio [pin] ;
-    else if (wiringPiMode == WPI_MODE_PHYS)
-      pin = physToGpio [pin] ;
-    else if (wiringPiMode != WPI_MODE_GPIO)
-      return ;
-
-    fSel  = gpioToGPFSEL [pin] ;
-    shift = gpioToShift  [pin] ;
-
-    *(gpio + fSel) = (*(gpio + fSel) & ~(7 << shift)) | ((mode & 0x7) << shift) ;
+  setupCheck("pinModeAlt");
+  if (!isOnBoardPin(pin)) {
+    errno = EINVAL;
+    return;
   }
-*/
+  if (wiringPiMode == WPI_MODE_PINS)
+    pin = pinToGpio[pin];
+  else if (wiringPiMode == WPI_MODE_PHYS)
+    pin = physToGpio[pin];
+  else if (wiringPiMode != WPI_MODE_GPIO)
+    return;
+  if (pin < 0) {
+    errno = EINVAL;
+    return;
+  }
+  switch (OrangePiModel) {
+    case PI_MODEL_5: case PI_MODEL_5B: case PI_MODEL_5_PRO:
+    case PI_MODEL_5_MAX: case PI_MODEL_5_ULTRA: case PI_MODEL_5_PLUS:
+    case PI_MODEL_900: case PI_MODEL_CM5: case PI_MODEL_CM5_TABLET:
+    case PI_MODEL_AI_MAX:
+      /* Same numeric state as getAlt: 0 input, 1 output, raw mux + 1. */
+      if (mode < 0 || mode > 16) {
+        errno = EINVAL;
+        return;
+      }
+      if (mode <= 1)
+        orangepi_set_gpio_mode(pin, mode == 0 ? INPUT : OUTPUT);
+      else
+        orangepi_set_gpio_alt(pin, mode - 1);
+      return;
+    default:
+      errno = ENOTSUP;
+      return;
+  }
 }
 
 
@@ -4511,13 +4512,14 @@ void pinModeAlt (int pin, int mode)
 void pinMode (int pin, int mode)
 {
 	struct wiringPiNodeStruct *node = wiringPiNodes ;
+  pin = piFacePin(pin);
 
 	setupCheck ("pinMode") ;
 
 	if (wiringPiDebug)
 		printf("PinMode: pin:%d,mode:%d\n", pin, mode);
 
-	if ((pin & PI_GPIO_MASK) == 0) {
+	if (isOnBoardPin(pin)){
 		if (wiringPiMode == WPI_MODE_PINS) {
 			pin = pinToGpio[pin];
 		} else if (wiringPiMode == WPI_MODE_PHYS)
@@ -4565,10 +4567,11 @@ void pinMode (int pin, int mode)
 void pullUpDnControl (int pin, int pud)
 {
   struct wiringPiNodeStruct *node = wiringPiNodes ;
+  pin = piFacePin(pin);
 
   setupCheck ("pullUpDnControl") ;
 
-  if ((pin & PI_GPIO_MASK) == 0)		// On-Board Pin
+  if (isOnBoardPin(pin))		// On-Board Pin
   {
     /**/ if (wiringPiMode == WPI_MODE_PINS)
       pin = pinToGpio [pin] ;
@@ -4606,8 +4609,9 @@ int digitalRead (int pin)
 	char c ;
 	int ret;
 	struct wiringPiNodeStruct *node = wiringPiNodes ;
+  pin = piFacePin(pin);
 
-	if ((pin & PI_GPIO_MASK) == 0)
+	if (isOnBoardPin(pin))
 	{
 		if (wiringPiMode == WPI_MODE_GPIO_SYS)	// Sys mode
 		{
@@ -4647,25 +4651,20 @@ int digitalRead (int pin)
 }
 
 
-/*
- * digitalRead8:
- *	Read 8-bits (a byte) from given start pin.
- *********************************************************************************
-
-unsigned int digitalRead8 (int pin)
+/* Read eight consecutive pins in the currently selected numbering scheme.
+ * Bit zero corresponds to pin; operations are ordered, not atomic. */
+unsigned int digitalRead8(int pin)
 {
-  struct wiringPiNodeStruct *node = wiringPiNodes ;
-
-  if ((pin & PI_GPIO_MASK) == 0)		// On-Board Pin
-    return 0 ;
-  else
-  {
-    if ((node = wiringPiFindNode (pin)) == NULL)
-      return LOW ;
-    return node->digitalRead8 (node, pin) ;
+  unsigned int value = 0;
+  if (pin < 0 || pin > INT_MAX - 7) {
+    errno = EINVAL;
+    return 0;
   }
+  for (int bit = 0; bit < 8; ++bit)
+    if (digitalRead(pin + bit) > 0)
+      value |= 1U << bit;
+  return value;
 }
- */
 
 
 /*
@@ -4676,9 +4675,10 @@ unsigned int digitalRead8 (int pin)
 void digitalWrite (int pin, int value)
 {
 	struct wiringPiNodeStruct *node = wiringPiNodes ;
+  pin = piFacePin(pin);
 	int ret;
 
-	if ((pin & PI_GPIO_MASK) == 0) 
+	if (isOnBoardPin(pin))
 	{
 		if (wiringPiMode == WPI_MODE_GPIO_SYS)
 		{
@@ -4704,7 +4704,7 @@ void digitalWrite (int pin, int value)
 		}
 		else if (wiringPiMode == WPI_MODE_PHYS)
 			pin = physToGpio[pin];
-		else 
+		else if (wiringPiMode != WPI_MODE_GPIO)
 			return;
 
 		if(-1 == pin)
@@ -4726,24 +4726,35 @@ void digitalWrite (int pin, int value)
 	return;
 }
 
-/*
- * digitalWrite8:
- *	Set an output 8-bit byte on the device from the given pin number
- *********************************************************************************
-
-void digitalWrite8 (int pin, int value)
+/* Write eight consecutive pins; only the low byte of value is used. */
+void digitalWrite8(int pin, int value)
 {
-  struct wiringPiNodeStruct *node = wiringPiNodes ;
-
-  if ((pin & PI_GPIO_MASK) == 0)		// On-Board Pin
-    return ;
-  else
-  {
-    if ((node = wiringPiFindNode (pin)) != NULL)
-      node->digitalWrite8 (node, pin, value) ;
+  if (pin < 0 || pin > INT_MAX - 7) {
+    errno = EINVAL;
+    return;
   }
+  for (int bit = 0; bit < 8; ++bit)
+    digitalWrite(pin + bit, ((unsigned int)value >> bit) & 1U);
 }
- */
+
+/* Implemented in the core MCP23S17 unit, also used by devLib piFaceSetup. */
+extern int _wiringPiPiFaceSetup(int pinBase);
+
+int wiringPiSetupPiFaceForGpioProg(void)
+{
+  if (wiringPiSetup() < 0)
+    return -1;
+  return _wiringPiPiFaceSetup(200);
+}
+
+int wiringPiSetupPiFace(void)
+{
+  int result = wiringPiSetupPiFaceForGpioProg();
+  if (result == 0)
+    wiringPiMode = WPI_MODE_PIFACE;
+  return result;
+}
+
 
 /*
  * pwmWrite:
@@ -4754,8 +4765,9 @@ void digitalWrite8 (int pin, int value)
 void pwmWrite(int pin, int value)
 {
 	struct wiringPiNodeStruct *node = wiringPiNodes;
+  pin = piFacePin(pin);
 
-	if (pinToGpio == 0 || physToGpio == 0) {
+	if (isOnBoardPin(pin) && (pinToGpio == 0 || physToGpio == 0)) {
 		printf("please call wiringPiSetup first.\n");
 		return;
 	}
@@ -4767,7 +4779,7 @@ void pwmWrite(int pin, int value)
 	//}
 
 	// On-Board Pin needto fix me Jim
-	if (pin < MAX_PIN_NUM) {
+	if (isOnBoardPin(pin)) {
 		if (wiringPiMode == WPI_MODE_PINS)
 			pin = pinToGpio [pin];
 		else if (wiringPiMode == WPI_MODE_PHYS)
@@ -4785,7 +4797,7 @@ void pwmWrite(int pin, int value)
 		if ((node = wiringPiFindNode(pin)) != NULL) {
 			if (wiringPiDebug)
 				printf("Jim find node%s,%d\n", __func__, __LINE__);
-			node->digitalWrite(node, pin, value);
+			node->pwmWrite(node, pin, value);
 		}
 	}
 
@@ -4806,6 +4818,7 @@ void pwmWrite(int pin, int value)
 int analogRead (int pin)
 {
   struct wiringPiNodeStruct *node = wiringPiNodes ;
+  pin = piFacePin(pin);
 
   if ((node = wiringPiFindNode (pin)) == NULL)
     return 0 ;
@@ -4825,6 +4838,7 @@ int analogRead (int pin)
 void analogWrite (int pin, int value)
 {
   struct wiringPiNodeStruct *node = wiringPiNodes ;
+  pin = piFacePin(pin);
 
   if ((node = wiringPiFindNode (pin)) == NULL)
     return ;
@@ -4842,7 +4856,8 @@ void analogWrite (int pin, int value)
 
 void pwmToneWrite (int pin, int freq)
 {
-	if ((pin & PI_GPIO_MASK) == 0) {
+  if (!isOnBoardPin(pin)) { errno = EINVAL; return; }
+	if (isOnBoardPin(pin)) {
 		if (wiringPiMode == WPI_MODE_PINS)
 			pin = pinToGpio[pin];
 		else if (wiringPiMode == WPI_MODE_PHYS)
@@ -4916,42 +4931,12 @@ unsigned int digitalReadByte (void)
 
 void digitalWriteByte2 (const int value)
 {
-  register int mask = 1 ;
-  register int pin ;
-
-  /**/ if (wiringPiMode == WPI_MODE_GPIO_SYS)
-  {
-    for (pin = 20 ; pin < 28 ; ++pin)
-    {
-      digitalWrite (pin, value & mask) ;
-      mask <<= 1 ;
-    }
-    return ;
-  }
-  else
-  {
-    *(gpio + gpioToGPCLR [0]) = (~value & 0xFF) << 20 ; // 0x0FF00000; ILJ > CHANGE: Old causes glitch
-    *(gpio + gpioToGPSET [0]) = ( value & 0xFF) << 20 ;
-  }
+  digitalWrite8(20, value);
 }
 
 unsigned int digitalReadByte2 (void)
 {
-  int pin, x ;
-  uint32_t data = 0 ;
-
-  /**/ if (wiringPiMode == WPI_MODE_GPIO_SYS)
-  {
-    for (pin = 20 ; pin < 28 ; ++pin)
-    {
-      x = digitalRead (pin) ;
-      data = (data << 1) | x ;
-    }
-  }
-  else 
-    data = ((*(gpio + gpioToGPLEV [0])) >> 20) & 0xFF ; // First bank for these pins
-
-  return data ;
+  return digitalRead8(20);
 }
 
 
@@ -6263,6 +6248,7 @@ int wiringPiSetupSys (void)
 /*
  * Read register value helper  
  */
+/* MMIO accesses must remain observable with -O3/LTO on every supported SoC. */
 unsigned int readR(unsigned int addr)
 {
 	unsigned int val = 0;
@@ -6285,39 +6271,39 @@ unsigned int readR(unsigned int addr)
 			mmap_seek = (addr - mmap_base);
 
 			if(mmap_base == RK3588_GPIO0_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio0_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio0_base + mmap_seek));
 			else if(mmap_base == RK3588_GPIO1_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio1_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio1_base + mmap_seek));
 			else if(mmap_base == RK3588_GPIO2_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio2_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio2_base + mmap_seek));
 			else if(mmap_base == RK3588_GPIO3_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio3_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio3_base + mmap_seek));
 			else if(mmap_base == RK3588_GPIO4_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio4_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio4_base + mmap_seek));
 			else if(mmap_base == RK3588_PMU1_IOC_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu1_ioc_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu1_ioc_base + mmap_seek));
 			else if(mmap_base == RK3588_BUS_IOC_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.bus_ioc_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.bus_ioc_base + mmap_seek));
 			else if(mmap_base == RK3588_CRU_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.cur_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.cur_base + mmap_seek));
 			else if(mmap_base == RK3588_PMU1CRU_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu1cur_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu1cur_base + mmap_seek));
 			else if(mmap_base == RK3588_PMU2_IOC_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu2_ioc_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu2_ioc_base + mmap_seek));
 			else if(mmap_base == RK3588_VCCIO1_4_IOC_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio1_4_ioc_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio1_4_ioc_base + mmap_seek));
 			else if(mmap_base == RK3588_VCCIO3_5_IOC_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio3_5_ioc_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio3_5_ioc_base + mmap_seek));
 			else if(mmap_base == RK3588_VCCIO6_IOC_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio6_ioc_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio6_ioc_base + mmap_seek));
 			else if(mmap_base == RK3588_PWM0_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm0_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm0_base + mmap_seek));
 			else if(mmap_base == RK3588_PWM1_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm1_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm1_base + mmap_seek));
 			else if(mmap_base == RK3588_PWM2_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm2_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm2_base + mmap_seek));
 			else if(mmap_base == RK3588_PWM3_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm3_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm3_base + mmap_seek));
 			if (wiringPiDebug)
 				printf("read %#x from [%#x]\n",val,addr);
 
@@ -6332,19 +6318,19 @@ unsigned int readR(unsigned int addr)
 			mmap_seek = (addr - mmap_base);
 
 			if(mmap_base == RK3399_CRU_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3399_soc_info_t.cru_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.cru_base + mmap_seek));
 			else if(mmap_base == RK3399_GRF_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3399_soc_info_t.grf_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.grf_base + mmap_seek));
 			else if(mmap_base == RK3399_GPIO2_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio2_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio2_base + mmap_seek));
 			else if(mmap_base == RK3399_GPIO1_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio1_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio1_base + mmap_seek));
 			else if(mmap_base == RK3399_PMUCRU_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3399_soc_info_t.pmucru_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.pmucru_base + mmap_seek));
 			else if(mmap_base == RK3399_PMUGRF_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3399_soc_info_t.pmugrf_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.pmugrf_base + mmap_seek));
 			else if(mmap_base == RK3399_GPIO4_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio4_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio4_base + mmap_seek));
 
 			return val;
 
@@ -6356,13 +6342,13 @@ unsigned int readR(unsigned int addr)
 			mmap_seek = (addr - mmap_base);
 
 			if(mmap_base == RK3328_CRU_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3328_soc_info_t.cru_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3328_soc_info_t.cru_base + mmap_seek));
 			else if(mmap_base == RK3328_GRF_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3328_soc_info_t.grf_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3328_soc_info_t.grf_base + mmap_seek));
 			else if(mmap_base == RK3328_GPIO2_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3328_soc_info_t.gpio2_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3328_soc_info_t.gpio2_base + mmap_seek));
 			else if(mmap_base == RK3328_GPIO3_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3328_soc_info_t.gpio3_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3328_soc_info_t.gpio3_base + mmap_seek));
 
 			return val;
 
@@ -6375,27 +6361,27 @@ unsigned int readR(unsigned int addr)
 			mmap_seek = (addr - mmap_base);
 
 			if(mmap_base == RK3566_GPIO0_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio0_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio0_base + mmap_seek));
 			else if(mmap_base == RK3566_GPIO1_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio1_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio1_base + mmap_seek));
 			else if(mmap_base == RK3566_GPIO2_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio2_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio2_base + mmap_seek));
 			else if(mmap_base == RK3566_GPIO3_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio3_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio3_base + mmap_seek));
 			else if(mmap_base == RK3566_GPIO4_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio4_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio4_base + mmap_seek));
 			else if(mmap_base == RK3566_PMU_GRF_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.pmu_grf_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.pmu_grf_base + mmap_seek));
 			else if(mmap_base == RK3566_SYS_GRF_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.sys_grf_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.sys_grf_base + mmap_seek));
 			else if(mmap_base == RK3566_CRU_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.cru_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.cru_base + mmap_seek));
 			else if(mmap_base == RK3566_PMU_CRU_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.pmu_cru_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.pmu_cru_base + mmap_seek));
 			else if(mmap_base == RK3566_PWM2_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.pwm2_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.pwm2_base + mmap_seek));
 			else if(mmap_base == RK3566_PWM3_BASE)
-				val = *((unsigned int *)((unsigned char *)rk3566_soc_info_t.pwm3_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.pwm3_base + mmap_seek));
 
 			if (wiringPiDebug)
 				printf("read %#x from [%#x]\n",val,addr);
@@ -6470,37 +6456,37 @@ unsigned int readR(unsigned int addr)
 
 			// gpio
 			if(mmap_base == A310B_GPIO_BASE_GROUP0)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group0 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group0 + mmap_seek));
 			else if(mmap_base == A310B_GPIO_BASE_GROUP1)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group1 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group1 + mmap_seek));
 			else if(mmap_base == A310B_GPIO_BASE_GROUP2)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group2 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group2 + mmap_seek));
 			else if(mmap_base == A310B_GPIO_BASE_GROUP3)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group3 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group3 + mmap_seek));
 			else if(mmap_base == A310B_GPIO_BASE_GROUP4)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group4 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group4 + mmap_seek));
 			else if(mmap_base == 0x160000)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group5 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group5 + mmap_seek));
 			else if(mmap_base == 0x150000)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group7 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group7 + mmap_seek));
 			// iomux
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP0)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group0 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group0 + mmap_seek));
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP1)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group1 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group1 + mmap_seek));
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP2)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group2 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group2 + mmap_seek));
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP3)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group3 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group3 + mmap_seek));
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP4)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group4 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group4 + mmap_seek));
 			else if(mmap_base == 0x1d0000)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group5 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group5 + mmap_seek));
 			else if(mmap_base == 0x140000)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group7 + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group7 + mmap_seek));
 			// pwm
 			else if(mmap_base == A310B_PWM_BASE)
-				val = *((unsigned int *) ((unsigned char *)a310b_gpio_info_t.pwm_base + mmap_seek));
+				val = *((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.pwm_base + mmap_seek));
 			else
 				printf("readR: mmap_base %x is error!\n", mmap_base);
 
@@ -6513,23 +6499,23 @@ unsigned int readR(unsigned int addr)
 			mmap_seek = (addr & MAP_MASK);
 
 			if(mmap_base == A310P_GPIO_BASE_GROUP0)
-				val = *((unsigned int *) (a310p_gpio_info_t.gpio_base_group0 + mmap_seek));
+				val = *((volatile unsigned int *) (a310p_gpio_info_t.gpio_base_group0 + mmap_seek));
 			else if(mmap_base == A310P_GPIO_BASE_GROUP1)
-				val = *((unsigned int *) (a310p_gpio_info_t.gpio_base_group1 + mmap_seek));
+				val = *((volatile unsigned int *) (a310p_gpio_info_t.gpio_base_group1 + mmap_seek));
 			else if(mmap_base == A310P_GPIO_BASE_GROUP4)
-				val = *((unsigned int *) (a310p_gpio_info_t.gpio_base_group4 + mmap_seek));
+				val = *((volatile unsigned int *) (a310p_gpio_info_t.gpio_base_group4 + mmap_seek));
 			else if(mmap_base == A310P_GPIO_BASE_GROUP5)
-				val = *((unsigned int *) (a310p_gpio_info_t.gpio_base_group5 + mmap_seek));
+				val = *((volatile unsigned int *) (a310p_gpio_info_t.gpio_base_group5 + mmap_seek));
 			else if(mmap_base == A310P_IOMUX_BASE_GROUP0)
-				val = *((unsigned int *) (a310p_gpio_info_t.iomux_base_group0 + mmap_seek));
+				val = *((volatile unsigned int *) (a310p_gpio_info_t.iomux_base_group0 + mmap_seek));
 			else if(mmap_base == A310P_IOMUX_BASE_GROUP1)
-				val = *((unsigned int *) (a310p_gpio_info_t.iomux_base_group1 + mmap_seek));
+				val = *((volatile unsigned int *) (a310p_gpio_info_t.iomux_base_group1 + mmap_seek));
 			else if(mmap_base == A310P_IOMUX_BASE_GROUP4)
-				val = *((unsigned int *) (a310p_gpio_info_t.iomux_base_group4 + mmap_seek));
+				val = *((volatile unsigned int *) (a310p_gpio_info_t.iomux_base_group4 + mmap_seek));
 			else if(mmap_base == A310P_IOMUX_BASE_GROUP5)
-				val = *((unsigned int *) (a310p_gpio_info_t.iomux_base_group5 + mmap_seek));
+				val = *((volatile unsigned int *) (a310p_gpio_info_t.iomux_base_group5 + mmap_seek));
 			else if(mmap_base == A310P_PWM_BASE)
-                val = *((unsigned int *)(a310p_gpio_info_t.pwm_base + mmap_seek));
+                val = *((volatile unsigned int *)(a310p_gpio_info_t.pwm_base + mmap_seek));
 			else
 				printf("readR: mmap_base %x is error ", mmap_base);
 
@@ -6541,7 +6527,7 @@ unsigned int readR(unsigned int addr)
 
 			mmap_base = (addr & 0xfffff000);
 			mmap_seek = (addr - mmap_base);
-			val = *((unsigned int *)((unsigned char *)jh7110_soc_info_t.sys_iomux_base + mmap_seek));
+			val = *((volatile unsigned int *)((unsigned char *)jh7110_soc_info_t.sys_iomux_base + mmap_seek));
 			return val;
 
 			break;
@@ -6550,9 +6536,9 @@ unsigned int readR(unsigned int addr)
 			mmap_base = (addr & 0xfffff000);
 			mmap_seek = (addr - mmap_base);
 			if(mmap_base == KYX1_GPIO_BASE)
-				val = *((unsigned int *)((unsigned char *)kyx1_soc_info_t.gpio_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)kyx1_soc_info_t.gpio_base + mmap_seek));
 			else if(mmap_base == KYX1_IOMUX_BASE)
-				val = *((unsigned int *)((unsigned char *)kyx1_soc_info_t.iomux_base + mmap_seek));
+				val = *((volatile unsigned int *)((unsigned char *)kyx1_soc_info_t.iomux_base + mmap_seek));
 			return val;
 
 			break;
@@ -6607,39 +6593,39 @@ void writeR(unsigned int val, unsigned int addr)
 			mmap_seek = (addr - mmap_base);
 
 			if(mmap_base == RK3588_GPIO0_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio0_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio0_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_GPIO1_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio1_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio1_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_GPIO2_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio2_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio2_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_GPIO3_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio3_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio3_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_GPIO4_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio4_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.gpio4_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_PMU1_IOC_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu1_ioc_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu1_ioc_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_BUS_IOC_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.bus_ioc_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.bus_ioc_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_CRU_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.cur_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.cur_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_PMU1CRU_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu1cur_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu1cur_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_PMU2_IOC_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu2_ioc_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pmu2_ioc_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_VCCIO1_4_IOC_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio1_4_ioc_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio1_4_ioc_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_VCCIO3_5_IOC_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio3_5_ioc_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio3_5_ioc_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_VCCIO6_IOC_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio6_ioc_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.vccio6_ioc_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_PWM0_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm0_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm0_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_PWM1_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm1_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm1_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_PWM2_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm2_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm2_base + mmap_seek)) = val;
 			else if(mmap_base == RK3588_PWM3_BASE)
-				*((unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm3_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3588_soc_info_t.pwm3_base + mmap_seek)) = val;
 
 			if (wiringPiDebug)
 				printf("write %#x to [%#x]\n",val,addr);
@@ -6653,19 +6639,19 @@ void writeR(unsigned int val, unsigned int addr)
 			mmap_seek = (addr - mmap_base);
 
 			if(mmap_base == RK3399_CRU_BASE) 
-				*((unsigned int *)((unsigned char *)rk3399_soc_info_t.cru_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.cru_base + mmap_seek)) = val;
 			else if(mmap_base == RK3399_GRF_BASE)
-				*((unsigned int *)((unsigned char *)rk3399_soc_info_t.grf_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.grf_base + mmap_seek)) = val;
 			else if(mmap_base == RK3399_GPIO2_BASE)
-				*((unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio2_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio2_base + mmap_seek)) = val;
 			else if(mmap_base == RK3399_GPIO1_BASE)
-				*((unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio1_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio1_base + mmap_seek)) = val;
 			else if(mmap_base == RK3399_PMUCRU_BASE)
-				*((unsigned int *)((unsigned char *)rk3399_soc_info_t.pmucru_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.pmucru_base + mmap_seek)) = val;
 			else if(mmap_base == RK3399_PMUGRF_BASE)
-				*((unsigned int *)((unsigned char *)rk3399_soc_info_t.pmugrf_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.pmugrf_base + mmap_seek)) = val;
 			else if(mmap_base == RK3399_GPIO4_BASE)
-				*((unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio4_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3399_soc_info_t.gpio4_base + mmap_seek)) = val;
 
 			break;
 
@@ -6674,13 +6660,13 @@ void writeR(unsigned int val, unsigned int addr)
 			mmap_base = (addr & (~0xfff));
 			mmap_seek = (addr - mmap_base);
 			if(mmap_base == RK3328_CRU_BASE)
-				*((unsigned int *)((unsigned char *)rk3328_soc_info_t.cru_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3328_soc_info_t.cru_base + mmap_seek)) = val;
 			else if(mmap_base == RK3328_GRF_BASE)
-				*((unsigned int *)((unsigned char *)rk3328_soc_info_t.grf_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3328_soc_info_t.grf_base + mmap_seek)) = val;
 			else if(mmap_base == RK3328_GPIO2_BASE)
-				*((unsigned int *)((unsigned char *)rk3328_soc_info_t.gpio2_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3328_soc_info_t.gpio2_base + mmap_seek)) = val;
 			else if(mmap_base == RK3328_GPIO3_BASE)
-				*((unsigned int *)((unsigned char *)rk3328_soc_info_t.gpio3_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3328_soc_info_t.gpio3_base + mmap_seek)) = val;
 
 			break;
 
@@ -6691,27 +6677,27 @@ void writeR(unsigned int val, unsigned int addr)
 			mmap_seek = (addr - mmap_base);
 
 			if(mmap_base == RK3566_GPIO0_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio0_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio0_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_GPIO1_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio1_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio1_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_GPIO2_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio2_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio2_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_GPIO3_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio3_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio3_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_GPIO4_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio4_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.gpio4_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_PMU_GRF_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.pmu_grf_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.pmu_grf_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_SYS_GRF_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.sys_grf_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.sys_grf_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_CRU_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.cru_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.cru_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_PMU_CRU_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.pmu_cru_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.pmu_cru_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_PWM2_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.pwm2_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.pwm2_base + mmap_seek)) = val;
 			else if(mmap_base == RK3566_PWM3_BASE)
-				*((unsigned int *)((unsigned char *)rk3566_soc_info_t.pwm3_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)rk3566_soc_info_t.pwm3_base + mmap_seek)) = val;
 
 			if (wiringPiDebug)
 				printf("write %#x to [%#x]\n",val,addr);
@@ -6781,37 +6767,37 @@ void writeR(unsigned int val, unsigned int addr)
 
 			// gpio
 			if(mmap_base == A310B_GPIO_BASE_GROUP0)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group0 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group0 + mmap_seek)) = val;
 			else if(mmap_base == A310B_GPIO_BASE_GROUP1)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group1 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group1 + mmap_seek)) = val;
 			else if(mmap_base == A310B_GPIO_BASE_GROUP2)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group2 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group2 + mmap_seek)) = val;
 			else if(mmap_base == A310B_GPIO_BASE_GROUP3)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group3 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group3 + mmap_seek)) = val;
 			else if(mmap_base == A310B_GPIO_BASE_GROUP4)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group4 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group4 + mmap_seek)) = val;
 			else if(mmap_base == 0x160000)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group5 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group5 + mmap_seek)) = val;
 			else if(mmap_base == 0x150000)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group7 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.gpio_base_group7 + mmap_seek)) = val;
 			// iomux
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP0)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group0 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group0 + mmap_seek)) = val;
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP1)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group1 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group1 + mmap_seek)) = val;
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP2)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group2 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group2 + mmap_seek)) = val;
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP3)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group3 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group3 + mmap_seek)) = val;
 			else if(mmap_base == A310B_IOMUX_BASE_GROUP4)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group4 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group4 + mmap_seek)) = val;
 			else if(mmap_base == 0x1d0000)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group5 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group5 + mmap_seek)) = val;
 			else if(mmap_base == 0x140000)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group7 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.iomux_base_group7 + mmap_seek)) = val;
 			// pwm
 			else if(mmap_base == A310B_PWM_BASE)
-				*((unsigned int *) ((unsigned char *)a310b_gpio_info_t.pwm_base + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310b_gpio_info_t.pwm_base + mmap_seek)) = val;
 			else
 				printf("writeR: mmap_base %x is error!\n", mmap_base);
 
@@ -6821,25 +6807,25 @@ void writeR(unsigned int val, unsigned int addr)
 			mmap_base = (addr & 0xfffff000);
 			mmap_seek = (addr & MAP_MASK);
 			if(mmap_base == A310P_GPIO_BASE_GROUP0)
-				*((unsigned int *) ((unsigned char *)a310p_gpio_info_t.gpio_base_group0 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310p_gpio_info_t.gpio_base_group0 + mmap_seek)) = val;
 			else if(mmap_base == A310P_GPIO_BASE_GROUP1)
-				*((unsigned int *) ((unsigned char *)a310p_gpio_info_t.gpio_base_group1 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310p_gpio_info_t.gpio_base_group1 + mmap_seek)) = val;
 			else if(mmap_base == A310P_GPIO_BASE_GROUP4)
-				*((unsigned int *) ((unsigned char *)a310p_gpio_info_t.gpio_base_group4 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310p_gpio_info_t.gpio_base_group4 + mmap_seek)) = val;
 			else if(mmap_base == A310P_GPIO_BASE_GROUP5)
-				*((unsigned int *) ((unsigned char *)a310p_gpio_info_t.gpio_base_group5 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310p_gpio_info_t.gpio_base_group5 + mmap_seek)) = val;
 			// iomux
 			else if(mmap_base == A310P_IOMUX_BASE_GROUP0)
-				*((unsigned int *) ((unsigned char *)a310p_gpio_info_t.iomux_base_group0 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310p_gpio_info_t.iomux_base_group0 + mmap_seek)) = val;
 			else if(mmap_base == A310P_IOMUX_BASE_GROUP1)
-				*((unsigned int *) ((unsigned char *)a310p_gpio_info_t.iomux_base_group1 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310p_gpio_info_t.iomux_base_group1 + mmap_seek)) = val;
 			else if(mmap_base == A310P_IOMUX_BASE_GROUP4)
-				*((unsigned int *) ((unsigned char *)a310p_gpio_info_t.iomux_base_group4 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310p_gpio_info_t.iomux_base_group4 + mmap_seek)) = val;
 			else if(mmap_base == A310P_IOMUX_BASE_GROUP5)
-				*((unsigned int *) ((unsigned char *)a310p_gpio_info_t.iomux_base_group5 + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310p_gpio_info_t.iomux_base_group5 + mmap_seek)) = val;
 			// pwm
 			else if(mmap_base == A310P_PWM_BASE)
-				*((unsigned int *) ((unsigned char *)a310p_gpio_info_t.pwm_base + mmap_seek)) = val;
+				*((volatile unsigned int *) ((unsigned char *)a310p_gpio_info_t.pwm_base + mmap_seek)) = val;
 			else
 				printf("writeR: mmap_base %x is error!\n", mmap_base);
 
@@ -6849,7 +6835,7 @@ void writeR(unsigned int val, unsigned int addr)
 
 			mmap_base = (addr & 0xfffff000);
 			mmap_seek = (addr - mmap_base);
-			*((unsigned int *)((unsigned char *)jh7110_soc_info_t.sys_iomux_base + mmap_seek)) = val;
+			*((volatile unsigned int *)((unsigned char *)jh7110_soc_info_t.sys_iomux_base + mmap_seek)) = val;
 			break;
 
 		case PI_MODEL_RV2:
@@ -6857,9 +6843,9 @@ void writeR(unsigned int val, unsigned int addr)
 			mmap_base = (addr & 0xfffff000);
 			mmap_seek = (addr - mmap_base);
 			if(mmap_base == KYX1_GPIO_BASE)
-				*((unsigned int *)((unsigned char *)kyx1_soc_info_t.gpio_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)kyx1_soc_info_t.gpio_base + mmap_seek)) = val;
 			else if(mmap_base == KYX1_IOMUX_BASE)
-				*((unsigned int *)((unsigned char *)kyx1_soc_info_t.iomux_base + mmap_seek)) = val;
+				*((volatile unsigned int *)((unsigned char *)kyx1_soc_info_t.iomux_base + mmap_seek)) = val;
 			break;
 
 		default:
@@ -6938,6 +6924,12 @@ int orangepi_get_gpio_mode(int pin)
 		case PI_MODEL_CM5_TABLET:
 		case PI_MODEL_AI_MAX:
 
+			if (pin < 0 || bank >= 5 || ORANGEPI_PIN_MASK == NULL
+			    || ORANGEPI_PIN_MASK[bank][index] == -1) {
+				errno = EINVAL;
+				return -1;
+			}
+
 			rk3588_bus_ioc_phyaddr = RK3588_BUS_IOC_BASE + (0x20 * bank) + ((index >> 2) << 2);
 			if(bank == 0){
 				if (index >= 12)
@@ -6965,7 +6957,7 @@ int orangepi_get_gpio_mode(int pin)
 				if ( bank == 0 ) {
 					regval = readR(rk3588_pmu1_ioc_phyaddr);
 					mode = (regval >> ((index % 4) << 2)) & 0xf;
-					if(mode == 0x8)
+					if(index >= 12 && mode == 0x8)
 						regval = readR(rk3588_bus_ioc_phyaddr);
 				}
 				else
@@ -8920,6 +8912,42 @@ int orangepi_set_gpio_alt(int pin, int mode)
 	unsigned int index  = pin - (bank << 5);
 	unsigned int phyaddr = 0;
 	int offset = ((index - ((index >> 3) << 3)) << 2);
+
+  switch (OrangePiModel) {
+    case PI_MODEL_5: case PI_MODEL_5B: case PI_MODEL_5_PRO:
+    case PI_MODEL_5_MAX: case PI_MODEL_5_ULTRA: case PI_MODEL_5_PLUS:
+    case PI_MODEL_900: case PI_MODEL_CM5: case PI_MODEL_CM5_TABLET:
+    case PI_MODEL_AI_MAX:
+      /* Raw RK3588 mux (0..15); the public pinModeAlt uses getAlt states. */
+      if (pin < 0 || bank >= 5 || mode < 0 || mode > 15
+          || ORANGEPI_PIN_MASK == NULL || ORANGEPI_PIN_MASK[bank][index] == -1) {
+        errno = EINVAL;
+        return -1;
+      }
+      {
+        unsigned int shift = (index % 4) * 4;
+        unsigned int mask = 0xfU << (shift + 16);
+        unsigned int bus = RK3588_BUS_IOC_BASE + bank * 0x20 + (index / 4) * 4;
+        if (bank == 0) {
+          phyaddr = index < 12
+              ? RK3588_PMU1_IOC_BASE + (index / 4) * 4
+              : RK3588_PMU2_IOC_BASE + ((index - 12) / 4) * 4;
+          if (index >= 12) {
+            /* PMU2 selects modes 0..7 directly; 8 delegates to BUS_IOC. */
+            writeR(mask | ((unsigned int)(mode < 8 ? mode : 8) << shift), phyaddr);
+            writeR(mask | ((unsigned int)(mode < 8 ? 0 : mode) << shift), bus);
+            return 0;
+          }
+        } else {
+          phyaddr = bus;
+        }
+        /* HIWORD mask touches only this contact's four mux bits. */
+        writeR(mask | ((unsigned int)mode << shift), phyaddr);
+        return 0;
+      }
+    default:
+      break;
+  }
 
 	if (bank == 11)
 		phyaddr = sunxi_gpio_info_t.r_gpio_base_addr + ((index >> 3) << 2);

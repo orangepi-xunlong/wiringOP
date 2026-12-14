@@ -3,6 +3,7 @@
 //
 
 #include <stdio.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -52,6 +53,27 @@
 
 //static uint8_t cspin ;
 static uint8_t _spich;
+
+/* All polling uses a finite monotonic deadline, including failed SPI reads. */
+static int flashWaitReady(void)
+{
+  unsigned int started = millis();
+  for (;;) {
+    uint8_t command[2] = {CMD_READ_STATUS_R1, 0};
+    if (wiringPiSPIDataRW(_spich, command, 2) != 2) {
+      if (errno == 0) errno = EIO;
+      return -1;
+    }
+    if (!(command[1] & SR1_BUSY_MASK))
+      return 0;
+    if ((unsigned int)(millis() - started) >= 120000U) {
+      errno = ETIMEDOUT;
+      return -1;
+    }
+    delay(1);
+  }
+}
+
 
 void spcDump(char *id,int rc, uint8_t *data,int len) {
     int i;
@@ -179,13 +201,17 @@ uint16_t W25Q64_read(uint32_t addr,uint8_t *buf,uint16_t n){
   uint8_t *data;
   int rc;
 
+  if ((n && !buf) || addr > 8388608U || n > 8388608U - addr) { errno = EINVAL; return 0; }
+  if (!n) return 0;
   data = malloc(n+4);
+  if (!data) { errno = ENOMEM; return 0; }
   data[0] = CMD_READ_DATA;
   data[1] = (addr>>16) & 0xFF;     // A23-A16
   data[2] = (addr>>8) & 0xFF;      // A15-A08
   data[3] = addr & 0xFF;           // A07-A00
   rc = wiringPiSPIDataRW (_spich,data,n+4);
 //  spcDump("read",rc,data,rc);
+  if (rc != n + 4) { free(data); if (!errno) errno = EIO; return 0; }
   memcpy(buf,&data[4],n);
   free(data);
   return rc-4;
@@ -200,7 +226,10 @@ uint16_t W25Q64_fastread(uint32_t addr,uint8_t *buf,uint16_t n) {
   uint8_t *data;
   int rc;
 
+  if ((n && !buf) || addr > 8388608U || n > 8388608U - addr) { errno = EINVAL; return 0; }
+  if (!n) return 0;
   data = malloc(n+5);
+  if (!data) { errno = ENOMEM; return 0; }
   data[0] = CMD_FAST_READ;
   data[1] = (addr>>16) & 0xFF;     // A23-A16
   data[2] = (addr>>8) & 0xFF;      // A15-A08
@@ -208,7 +237,9 @@ uint16_t W25Q64_fastread(uint32_t addr,uint8_t *buf,uint16_t n) {
   data[4] = 0;
   rc = wiringPiSPIDataRW (_spich,data,n+5);
 //  spcDump("fastread",rc,data,rc);
+  if (rc != n + 5) { free(data); if (!errno) errno = EIO; return 0; }
   memcpy(buf,&data[5],n);
+  free(data);
   return rc-5;
 }
 
@@ -221,6 +252,7 @@ uint16_t W25Q64_fastread(uint32_t addr,uint8_t *buf,uint16_t n) {
 //         アドレス23ビットのうち上位 11ビットがセクタ番号の相当する。下位12ビットはセクタ内アドレスとなる。
 //
 bool W25Q64_eraseSector(uint16_t sect_no, bool flgwait) {
+  if (sect_no >= 2048) { errno = EINVAL; return false; }
   uint8_t data[4];
   uint32_t addr = sect_no;
   addr<<=12;
@@ -230,12 +262,12 @@ bool W25Q64_eraseSector(uint16_t sect_no, bool flgwait) {
   data[1] = (addr>>16) & 0xff;
   data[2] = (addr>>8) & 0xff;
   data[3] = addr & 0xff;
-  (void)wiringPiSPIDataRW (_spich,data,sizeof(data));
+  if (wiringPiSPIDataRW (_spich,data,sizeof(data)) != (int)sizeof(data))
+    return false;
  
   // 処理待ち
-  while(W25Q64_IsBusy() & flgwait) {
-    delay(10);
-  }
+  if (flgwait && flashWaitReady() < 0)
+    return false;
   return true;
 }
 
@@ -248,6 +280,7 @@ bool W25Q64_eraseSector(uint16_t sect_no, bool flgwait) {
 //         アドレス23ビットのうち上位 7ビットがブロックの相当する。下位16ビットはブロック内アドレスとなる。
 //
 bool W25Q64_erase64Block(uint16_t blk_no, bool flgwait) {
+  if (blk_no >= 128) { errno = EINVAL; return false; }
   uint8_t data[4];
   uint32_t addr = blk_no;
   addr<<=16;
@@ -257,12 +290,12 @@ bool W25Q64_erase64Block(uint16_t blk_no, bool flgwait) {
   data[1] = (addr>>16) & 0xff;
   data[2] = (addr>>8) & 0xff;
   data[3] = addr & 0xff;
-  (void)wiringPiSPIDataRW (_spich,data,sizeof(data));
+  if (wiringPiSPIDataRW (_spich,data,sizeof(data)) != (int)sizeof(data))
+    return false;
  
   // 処理待ち
-  while(W25Q64_IsBusy() & flgwait) {
-    delay(50);
-  }
+  if (flgwait && flashWaitReady() < 0)
+    return false;
   return true;
 }
 
@@ -275,6 +308,7 @@ bool W25Q64_erase64Block(uint16_t blk_no, bool flgwait) {
 //         アドレス23ビットのうち上位 8ビットがブロックの相当する。下位15ビットはブロック内アドレスとなる。
 //
 bool W25Q64_erase32Block(uint16_t blk_no, bool flgwait) {
+  if (blk_no >= 256) { errno = EINVAL; return false; }
   uint8_t data[4];
   uint32_t addr = blk_no;
   addr<<=15;
@@ -284,12 +318,12 @@ bool W25Q64_erase32Block(uint16_t blk_no, bool flgwait) {
   data[1] = (addr>>16) & 0xff;
   data[2] = (addr>>8) & 0xff;
   data[3] = addr & 0xff;
-  (void)wiringPiSPIDataRW (_spich,data,sizeof(data));
+  if (wiringPiSPIDataRW (_spich,data,sizeof(data)) != (int)sizeof(data))
+    return false;
  
   // 処理待ち
-  while(W25Q64_IsBusy() & flgwait) {
-    delay(50);
-  }
+  if (flgwait && flashWaitReady() < 0)
+    return false;
   return true;
 }
 
@@ -304,12 +338,12 @@ bool W25Q64_eraseAll(bool flgwait) {
 
   W25Q64_WriteEnable();  
   data[0] = CMD_CHIP_ERASE;
-  (void)wiringPiSPIDataRW (_spich,data,sizeof(data));
+  if (wiringPiSPIDataRW (_spich,data,sizeof(data)) != (int)sizeof(data))
+    return false;
 
   // 処理待ち
-  while(W25Q64_IsBusy() & flgwait) {
-    delay(500);
-  }
+  if (flgwait && flashWaitReady() < 0)
+    return false;
   return true;
 }
 
@@ -328,6 +362,8 @@ uint16_t W25Q64_pageWrite(uint16_t sect_no, uint16_t inaddr, uint8_t* buf, uint8
   addr<<=12;
   addr += inaddr;
 
+  if ((n && !buf) || sect_no >= 2048 || inaddr >= 4096 || n > 256 - (inaddr % 256)) { errno = EINVAL; return 0; }
+  if (!n) return 0;
   W25Q64_WriteEnable();  
   
   if (W25Q64_IsBusy()) {
@@ -335,6 +371,7 @@ uint16_t W25Q64_pageWrite(uint16_t sect_no, uint16_t inaddr, uint8_t* buf, uint8
   }
 
   data = malloc(n+4);
+  if (!data) { errno = ENOMEM; return 0; }
   data[0] = CMD_PAGE_PROGRAM;
   data[1] = (addr>>16) & 0xff;
   data[2] = (addr>>8) & 0xff;
@@ -343,7 +380,7 @@ uint16_t W25Q64_pageWrite(uint16_t sect_no, uint16_t inaddr, uint8_t* buf, uint8
   rc = wiringPiSPIDataRW (_spich,data,n+4);
 //  spcDump("pageWrite",rc,buf,n);
 
-  while(W25Q64_IsBusy()) ;
+  if (rc != n + 4 || flashWaitReady() < 0) { free(data); if (!errno) errno = EIO; return 0; }
   free(data);
-  return rc;
+  return n;
 }

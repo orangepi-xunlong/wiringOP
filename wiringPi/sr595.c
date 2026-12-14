@@ -28,6 +28,7 @@
  */
 
 #include <stdio.h>
+#include <errno.h>
 #include <stdint.h>
 
 #include "wiringPi.h"
@@ -44,7 +45,8 @@ static void myDigitalWrite (struct wiringPiNodeStruct *node, int pin, int value)
 {
   unsigned int mask ;
   int  dataPin, clockPin, latchPin ;
-  int  bit, bits, output ;
+  int  bit, bits ;
+  unsigned int output ;
 
   pin     -= node->pinBase ;				// Normalise pin number
   bits     = node->pinMax - node->pinBase + 1 ;		// ie. number of clock pulses
@@ -53,7 +55,7 @@ static void myDigitalWrite (struct wiringPiNodeStruct *node, int pin, int value)
   latchPin = node->data2 ;
   output   = node->data3 ;
 
-  mask = 1 << pin ;
+  mask = 1U << pin ;
 
   if (value == LOW)
     output &= (~mask) ;
@@ -67,7 +69,7 @@ static void myDigitalWrite (struct wiringPiNodeStruct *node, int pin, int value)
   digitalWrite (latchPin, LOW) ; delayMicroseconds (1) ;
     for (bit = bits - 1 ; bit >= 0 ; --bit)
     {
-      digitalWrite (dataPin, output & (1 << bit)) ;
+      digitalWrite (dataPin, (output & (1U << bit)) != 0) ;
 
       digitalWrite (clockPin, HIGH) ; delayMicroseconds (1) ;
       digitalWrite (clockPin, LOW) ;  delayMicroseconds (1) ;
@@ -85,6 +87,7 @@ static void myDigitalWrite (struct wiringPiNodeStruct *node, int pin, int value)
 int sr595Setup (const int pinBase, const int numPins,
 	const int dataPin, const int clockPin, const int latchPin) 
 {
+  if (numPins <= 0 || numPins > 32) { errno = EINVAL; return -1; }
   struct wiringPiNodeStruct *node ;
 
   node = wiringPiNewNode (pinBase, numPins) ;

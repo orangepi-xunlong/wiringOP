@@ -34,81 +34,10 @@
 #include "piFace.h"
 
 
-/*
- * myDigitalWrite:
- *	Perform the digitalWrite function on the PiFace board
- *********************************************************************************
- */
+/* One implementation is shared with the core compatibility entry points. */
+extern int _wiringPiPiFaceSetup(int pinBase);
 
-void myDigitalWrite (struct wiringPiNodeStruct *node, int pin, int value)
+int piFaceSetup(const int pinBase)
 {
-  (void)node ;
-  digitalWrite (pin + 16, value) ;
-}
-
-
-/*
- * myDigitalRead:
- *	Perform the digitalRead function on the PiFace board
- *	With a slight twist - if we read from base + 8, then we
- *	read from the output latch...
- *********************************************************************************
- */
-
-int myDigitalRead (struct wiringPiNodeStruct *node, int pin)
-{
-  if ((pin - node->pinBase) >= 8)
-    return digitalRead (pin + 8) ;
-  else
-    return digitalRead (pin + 16 + 8) ;
-}
-
-
-/*
- * myPullUpDnControl:
- *	Perform the pullUpDnControl function on the PiFace board
- *********************************************************************************
- */
-
-void myPullUpDnControl (struct wiringPiNodeStruct *node, int pin, int pud)
-{
-  (void)node ;
-  pullUpDnControl (pin + 16 + 8, pud) ;
-}
-
-
-/*
- * piFaceSetup
- *	We're going to create an instance of the mcp23s17 here, then
- *	provide our own read/write routines on-top of it...
- *	The supplied PiFace code (in Pithon) treats it as an 8-bit device
- *	where you write the output ports and read the input port using the
- *	same pin numbers, however I have had a request to be able to read
- *	the output port, so reading 8..15 will read the output latch.
- *********************************************************************************
- */
-
-int piFaceSetup (const int pinBase)
-{
-  int    i ;
-  struct wiringPiNodeStruct *node ;
-
-// Create an mcp23s17 instance:
-
-   mcp23s17Setup (pinBase + 16, 0, 0) ;
-
-// Set the direction bits
-
-  for (i = 0 ; i < 8 ; ++i)
-  {
-    pinMode (pinBase + 16 +     i, OUTPUT) ;	// Port A is the outputs
-    pinMode (pinBase + 16 + 8 + i, INPUT) ;	// Port B inputs.
-  }
-
-  node = wiringPiNewNode (pinBase, 16) ;
-  node->digitalRead     = myDigitalRead ;
-  node->digitalWrite    = myDigitalWrite ;
-  node->pullUpDnControl = myPullUpDnControl ;
-
-  return 0 ;
+  return _wiringPiPiFaceSetup(pinBase);
 }

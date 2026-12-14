@@ -24,6 +24,8 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <limits.h>
+#include <errno.h>
 
 #include "wiringPi.h"
 #include "wiringPiSPI.h"
@@ -232,4 +234,53 @@ int mcp23s17Setup (const int pinBase, const int spiPort, const int devId)
   node->data3           = readByte (spiPort, devId, MCP23x17_OLATB) ;
 
   return TRUE ;
+}
+
+/* Shared PiFace implementation lives in the core archive: the deprecated
+ * wiringPi setup symbols must not require a reverse dependency on devLib. */
+static void piFaceWrite(struct wiringPiNodeStruct *node, int pin, int value)
+{
+  (void)node;
+  digitalWrite(pin + 16, value);
+}
+
+static int piFaceRead(struct wiringPiNodeStruct *node, int pin)
+{
+  return digitalRead(pin + (pin - node->pinBase >= 8 ? 8 : 24));
+}
+
+static void piFacePull(struct wiringPiNodeStruct *node, int pin, int pud)
+{
+  (void)node;
+  pullUpDnControl(pin + 24, pud);
+}
+
+int _wiringPiPiFaceSetup(int pinBase)
+{
+  struct wiringPiNodeStruct *node;
+  if (pinBase < 64 || pinBase > INT_MAX - 31) {
+    errno = EINVAL;
+    return -1;
+  }
+  node = wiringPiFindNode(pinBase);
+  if (node && node->pinBase == pinBase && node->pinMax == pinBase + 15
+      && node->digitalRead == piFaceRead && node->digitalWrite == piFaceWrite)
+    return 0;
+  for (int pin = pinBase; pin < pinBase + 32; ++pin) {
+    if (wiringPiFindNode(pin) != NULL) {
+      errno = EEXIST;
+      return -1;
+    }
+  }
+  if (!mcp23s17Setup(pinBase + 16, 0, 0))
+    return -1;
+  for (int bit = 0; bit < 8; ++bit) {
+    pinMode(pinBase + 16 + bit, OUTPUT);
+    pinMode(pinBase + 24 + bit, INPUT);
+  }
+  node = wiringPiNewNode(pinBase, 16);
+  node->digitalRead = piFaceRead;
+  node->digitalWrite = piFaceWrite;
+  node->pullUpDnControl = piFacePull;
+  return 0;
 }

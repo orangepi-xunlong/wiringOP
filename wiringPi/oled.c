@@ -12,6 +12,7 @@
  */
 
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <unistd.h>
 #include <linux/i2c-dev.h>
@@ -30,7 +31,10 @@
 
 
 int oled_close(struct display_info *disp) {
-	if (close(disp->file) < 0)
+	if (disp == NULL || disp->file < 0) return 0;
+	int fd = disp->file;
+	disp->file = -1;
+	if (close(fd) < 0)
 		return -1;
 
 	return 0;
@@ -52,6 +56,7 @@ int oled_open(struct display_info *disp, char *filename) {
 
 // write commands and data to /dev/i2c*
 int oled_send(struct display_info *disp, struct sized_array *payload) {
+	if (!disp || !payload || payload->size < 0 || (payload->size && !payload->array)) { errno = EINVAL; return -1; }
 	if (write(disp->file, payload->array, payload->size) != payload->size)
 		return -1;
 
@@ -77,7 +82,7 @@ int oled_init(struct display_info *disp) {
 
 	status = oled_send(disp, &payload);
 	if (status < 0)
-		return 666;
+		return -1;
 
 	memset(disp->buffer, 0, sizeof(disp->buffer));
 
@@ -95,7 +100,8 @@ int oled_send_buffer(struct display_info *disp) {
 		memcpy(packet + 1, disp->buffer[index], 128);
 		payload.size = 129;
 		payload.array = packet;
-		oled_send(disp, &payload);
+		if (oled_send(disp, &payload) < 0)
+			return -1;
 	}
 	return 0;
 }
@@ -108,6 +114,7 @@ void oled_clear(struct display_info *disp) {
 
 // put string to one of the 8 pages (128x8 px) 
 void oled_putstr(struct display_info *disp, uint8_t line, uint8_t *str) {
+	if (!disp || line >= 8 || !str || !disp->font.width || !disp->font.data) { errno = EINVAL; return; }
 	uint8_t a;
 	int slen = strlen((const char *)str);
 	uint8_t fwidth = disp->font.width;
@@ -125,9 +132,10 @@ void oled_putstr(struct display_info *disp, uint8_t line, uint8_t *str) {
 
 // put one pixel at xy, on=1|0 (turn on|off pixel)
 void oled_putpixel(struct display_info *disp, uint8_t x, uint8_t y, uint8_t on) {
+	if (!disp || x >= 128 || y >= 64) { errno = EINVAL; return; }
 	uint8_t pageId = y / 8;
 	uint8_t bitOffset = y % 8;
-	if (x < 128-2) {
+	if (x < 128) {
 		if (on == 1)
 			disp->buffer[pageId][x] |= (1<<bitOffset);
 		else
@@ -137,6 +145,7 @@ void oled_putpixel(struct display_info *disp, uint8_t x, uint8_t y, uint8_t on) 
 
 // put string to the buffer at xy
 void oled_putstrto(struct display_info *disp, uint8_t x, uint8_t y, char *str) {
+	if (!disp || !str || !disp->font.width || !disp->font.data) { errno = EINVAL; return; }
 	uint8_t a;
 	int slen = strlen(str);
 	uint8_t fwidth = disp->font.width;

@@ -1038,6 +1038,8 @@ extern int  wiringPiSetupSys    (void) ;
 extern int  wiringPiSetupGpio   (void) ;
 extern int  wiringPiSetupPhys   (void) ;
 
+/* RK3588: getAlt state, 0=input, 1=output, 2..16=raw mux 1..15.
+ * orangepi_set_gpio_alt instead accepts the raw mux value 0..15. */
 extern          void pinModeAlt          (int pin, int mode) ;
 extern          void pinMode             (int pin, int mode) ;
 extern          void pullUpDnControl     (int pin, int pud) ;

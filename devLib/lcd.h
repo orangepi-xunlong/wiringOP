@@ -30,6 +30,7 @@
 extern "C" {
 #endif
 
+extern int lcdClose (int fd) ;
 extern void lcdHome        (const int fd) ;
 extern void lcdClear       (const int fd) ;
 extern void lcdDisplay     (const int fd, int state) ;

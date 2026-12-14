@@ -35,6 +35,8 @@
 #include <byteswap.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <errno.h>
+#include <time.h>
 
 #include <wiringPi.h>
 #include <wiringPiI2C.h>
@@ -141,6 +143,8 @@ static int myAnalogRead (struct wiringPiNodeStruct *node, int pin)
   int chan = pin - node->pinBase ;
   int16_t  result ;
   uint16_t config = CONFIG_DEFAULT ;
+  int received ;
+  struct timespec start, now ;
 
   chan &= 7 ;
 
@@ -177,21 +181,29 @@ static int myAnalogRead (struct wiringPiNodeStruct *node, int pin)
 
   config |= CONFIG_OS_SINGLE ;
   config = __bswap_16 (config) ;
-  wiringPiI2CWriteReg16 (node->fd, 1, config) ;
+  if (wiringPiI2CWriteReg16 (node->fd, 1, config) < 0) return -1 ;
+  if (clock_gettime (CLOCK_MONOTONIC, &start) < 0) return -1 ;
 
 // Wait for the conversion to complete
 
   for (;;)
   {
-    result =  wiringPiI2CReadReg16 (node->fd, 1) ;
-    result = __bswap_16 (result) ;
+    received = wiringPiI2CReadReg16 (node->fd, 1) ;
+    if (received < 0) return -1 ;
+    result = (int16_t)__bswap_16 ((uint16_t)received) ;
     if ((result & CONFIG_OS_MASK) != 0)
       break ;
+    if (clock_gettime (CLOCK_MONOTONIC, &now) < 0) return -1 ;
+    if (now.tv_sec - start.tv_sec > 2 ||
+        (now.tv_sec - start.tv_sec == 2 && now.tv_nsec >= start.tv_nsec)) {
+      errno = ETIMEDOUT ; return -1 ;
+    }
     delayMicroseconds (100) ;
   }
 
-  result =  wiringPiI2CReadReg16 (node->fd, 0) ;
-  result = __bswap_16 (result) ;
+  received = wiringPiI2CReadReg16 (node->fd, 0) ;
+  if (received < 0) return -1 ;
+  result = (int16_t)__bswap_16 ((uint16_t)received) ;
 
 // Sometimes with a 0v input on a single-ended channel the internal 0v reference
 //	can be higher than the input, so you get a negative result...
@@ -248,8 +260,7 @@ static void myAnalogWrite (struct wiringPiNodeStruct *node, int pin, int data)
   int reg ;
   int16_t ndata ;
 
-  chan &= 3 ;
-
+  if (chan < 0 || chan > 1) { errno = EINVAL ; return ; }
   reg = chan + 2 ;
 
   /**/ if (data < -32767)
@@ -260,7 +271,7 @@ static void myAnalogWrite (struct wiringPiNodeStruct *node, int pin, int data)
     ndata = (int16_t)data ;
 
   ndata = __bswap_16 (ndata) ;
-  wiringPiI2CWriteReg16 (node->fd, reg, data) ;
+  wiringPiI2CWriteReg16 (node->fd, reg, (uint16_t)ndata) ;
 }
 
 
